@@ -1,0 +1,53 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PlayerProfile {
+  id              String   @id @default(cuid())
+  playerName      String   @unique
+  games2DPlayed    Int      @default(0)
+  games3DPlayed    Int      @default(0)
+  totalBadges     Int      @default(0)
+  currentLevel2D  Int      @default(1)
+  currentLevel3D  Int      @default(1)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model GameSession {
+  id              String   @id @default(cuid())
+  playerName      String
+  gameType        String   // "maze", "memory", "snake", "catcher_2d", "catcher_3d", "navigator_3d"
+  dimension       String   // "2d" or "3d"
+  gameId          String
+  gameName        String
+  level           Int
+  difficulty      Int
+  score           Int      @default(0)
+  completed       Boolean  @default(false)
+  badgeEarned     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+}
+
+model Badge {
+  id              String   @id @default(cuid())
+  playerName      String
+  gameType        String
+  gameName        String
+  gameId          String
+  badgeType       String   // "completion", "perfect_score", "speed_run", etc.
+  earnedAt        DateTime @default(now())
+}
