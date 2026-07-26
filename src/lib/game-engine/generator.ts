@@ -315,7 +315,7 @@ export function generateGame(
   playerName: string,
   previousGameType?: string
 ): GameConfig {
-  const seed = Date.now() + Math.floor(Math.random() * 100000);
+  const seed = Date.now() + Math.floor(Math.random() * 1000000) + Math.floor(Math.random() * 999999);
   const rng = new SeededRandom(seed);
   const baseDifficulty = calculateDifficulty(gamesPlayed);
 
@@ -367,6 +367,89 @@ function getGameDescription(type: string, name: string, dim: Dimension): string 
     navigator_3d: `${name} puts you in the cockpit of a spaceship. Navigate through a 3D corridor at breakneck speed, dodging obstacles to survive.`,
   };
   return descriptions[type] || `${name} - An AI-generated ${dim.toUpperCase()} game experience.`;
+}
+
+// ============================================================
+// Share Code Helpers
+// ============================================================
+
+// Maps full game type names to short 3–6 char tags used in the share code
+const TYPE_TAG: Record<string, string> = {
+  maze:         "MAZE",
+  memory:       "MEM",
+  snake:        "SNAKE",
+  catcher_2d:   "C2D",
+  catcher_3d:   "C3D",
+  navigator_3d: "NAV3D",
+};
+
+const TAG_TYPE: Record<string, string> = Object.fromEntries(
+  Object.entries(TYPE_TAG).map(([k, v]) => [v, k])
+);
+
+/**
+ * Encode a seed + game type into a human-readable share code.
+ * Format: GG-<TYPE_TAG>-<SEED_BASE36>
+ * Example: GG-MAZE-1Z3K5
+ */
+export function encodeShareCode(seed: number, gameType: string): string {
+  const tag = TYPE_TAG[gameType] ?? gameType.toUpperCase();
+  const seedStr = seed.toString(36).toUpperCase();
+  return `GG-${tag}-${seedStr}`;
+}
+
+/**
+ * Decode a share code back to { seed, gameType }.
+ * Returns null if the code is invalid.
+ */
+export function decodeShareCode(code: string): { seed: number; gameType: string } | null {
+  const clean = code.trim().toUpperCase();
+  const match = clean.match(/^GG-([A-Z0-9]+)-([A-Z0-9]+)$/);
+  if (!match) return null;
+  const [, tag, seedStr] = match;
+  const gameType = TAG_TYPE[tag];
+  if (!gameType) return null;
+  const seed = parseInt(seedStr, 36);
+  if (isNaN(seed) || seed <= 0) return null;
+  return { seed, gameType };
+}
+
+/**
+ * Derive the dimension from a game type string.
+ */
+export function dimensionFromType(gameType: string): Dimension {
+  const types3d: string[] = ["catcher_3d", "navigator_3d"];
+  return types3d.includes(gameType) ? "3d" : "2d";
+}
+
+/**
+ * Regenerate the exact same game from a seed + type (for share / replay).
+ */
+export function generateGameFromSeed(
+  seed: number,
+  gameType: string,
+  gamesPlayed: number
+): GameConfig {
+  const rng = new SeededRandom(seed);
+  const baseDifficulty = calculateDifficulty(gamesPlayed);
+  const dimension = dimensionFromType(gameType);
+  const gameName = generateGameName(rng, gameType);
+  const levels = generateLevels(gameType, baseDifficulty, rng);
+  const colors = rng.pick(COLOR_PALETTES);
+  const manual = generateManual(gameType, gameName);
+
+  return {
+    id: `game_${seed}_${gameType}`,
+    name: gameName,
+    type: gameType as GameConfig["type"],
+    dimension,
+    description: getGameDescription(gameType, gameName, dimension),
+    manual,
+    levels,
+    colors,
+    difficulty: baseDifficulty,
+    seed,
+  };
 }
 
 // Export for API use

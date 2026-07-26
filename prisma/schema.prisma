@@ -51,3 +51,15 @@ model Badge {
   badgeType       String   // "completion", "perfect_score", "speed_run", etc.
   earnedAt        DateTime @default(now())
 }
+
+model LeaderboardEntry {
+  id          String   @id @default(cuid())
+  playerName  String
+  gameName    String
+  gameType    String
+  score       Int
+  completedAt DateTime @default(now())
+
+  @@index([gameType, score(sort: Desc)])
+  @@index([score(sort: Desc)])
+}

@@ -52,3 +52,9 @@ prompt
 server.log
 # Skills directory
 /skills/
+
+# Local database (do not commit)
+prisma/db/
+*.db
+db/*.db
+package-lock.json

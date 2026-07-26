@@ -5,11 +5,26 @@
 
 "use client";
 
-import { useRef, useState, useCallback, useEffect } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Text, OrbitControls } from "@react-three/drei";
+import { useRef, useState, useEffect } from "react";
+import { Canvas, useFrame, useThree, extend } from "@react-three/fiber";
+import { Sparkles, Trail, Effects } from "@react-three/drei";
 import * as THREE from "three";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { GameConfig, GameScore } from "@/lib/game-engine/types";
+import { playPointsSound, playLevelCompleteSound, playGameOverSound } from "@/lib/audio-engine";
+
+// Register UnrealBloomPass so <unrealBloomPass> JSX works inside <Effects>
+extend({ UnrealBloomPass });
+
+// Teach R3F's ThreeElements about the extended element
+declare module "@react-three/fiber" {
+  interface ThreeElements {
+    unrealBloomPass: {
+      args?: [THREE.Vector2, number, number, number];
+      [key: string]: unknown;
+    };
+  }
+}
 
 interface Catcher3DProps {
   game: GameConfig;
@@ -26,6 +41,82 @@ interface Shape3D {
   color: string;
   isTarget: boolean;
   caught: boolean;
+}
+
+// A burst of Sparkles at a fixed world position, fades out after 0.7 s
+function CatchBurst({ position, color }: { position: THREE.Vector3; color: string }) {
+  const ref = useRef<THREE.Group>(null);
+  const ageRef = useRef(0);
+
+  useFrame((_, delta) => {
+    ageRef.current += delta;
+    if (ref.current) {
+      ref.current.visible = ageRef.current < 0.7;
+    }
+  });
+
+  return (
+    <group ref={ref} position={position.toArray()}>
+      <Sparkles
+        count={28}
+        scale={1.6}
+        size={6}
+        speed={1.2}
+        color={color}
+        noise={0.4}
+        opacity={0.9}
+      />
+    </group>
+  );
+}
+
+// Platform mesh wrapped in a Trail so it leaves a glowing ribbon as it moves
+function PlatformWithTrail({
+  paddleX,
+  color,
+  accentColor,
+}: {
+  paddleX: React.MutableRefObject<number>;
+  color: string;
+  accentColor: string;
+}) {
+  const meshRef = useRef<THREE.Mesh>(null);
+  const smoothX = useRef(0);
+
+  useFrame((_, delta) => {
+    // Frame-rate-independent lerp
+    const alpha = 1 - Math.pow(0.01, delta);
+    smoothX.current = THREE.MathUtils.lerp(smoothX.current, paddleX.current, alpha);
+    if (meshRef.current) {
+      meshRef.current.position.x = smoothX.current;
+    }
+  });
+
+  return (
+    <Trail
+      width={3.2}
+      length={6}
+      color={new THREE.Color(accentColor)}
+      attenuation={(t) => t * t}
+    >
+      <mesh ref={meshRef} position={[0, 0, 0]}>
+        <boxGeometry args={[3, 0.2, 3]} />
+        <meshStandardMaterial
+          color={color}
+          metalness={0.7}
+          roughness={0.2}
+          emissive={accentColor}
+          emissiveIntensity={0.45}
+        />
+      </mesh>
+    </Trail>
+  );
+}
+
+interface CatchBurstEntry {
+  id: number;
+  position: THREE.Vector3;
+  color: string;
 }
 
 function GameScene({
@@ -64,6 +155,8 @@ function GameScene({
   const shapesRef = useRef<Shape3D[]>([]);
   const spawnTimerRef = useRef(0);
   const nextIdRef = useRef(0);
+  const burstIdRef = useRef(0);
+  const [bursts, setBursts] = useState<CatchBurstEntry[]>([]);
   const colors = game.colors;
 
   const shapeColors = [colors.primary, colors.secondary, colors.accent, "#FFE66D", "#FF6B6B"];
@@ -95,9 +188,9 @@ function GameScene({
       setShapes([...shapesRef.current]);
     }
 
-    // Update shapes
     const newShapes: Shape3D[] = [];
     let newMissed = missedCount;
+    const newBursts: CatchBurstEntry[] = [];
 
     for (const shape of shapesRef.current) {
       if (shape.caught) continue;
@@ -110,8 +203,17 @@ function GameScene({
           shape.caught = true;
           const points = shape.isTarget ? 3 : 1;
           setScore((s) => s + points);
+          playPointsSound();
+
+          newBursts.push({
+            id: burstIdRef.current++,
+            position: shape.position.clone(),
+            color: shape.isTarget ? colors.accent : shape.color,
+          });
+
           if (score + points >= targetScore) {
             setIsPlaying(false);
+            playLevelCompleteSound();
             onLevelComplete({
               score: score + points,
               level: levelIndex + 1,
@@ -123,13 +225,19 @@ function GameScene({
         }
       }
 
-      // Missed
       if (shape.position.y < -2) {
         newMissed++;
         continue;
       }
 
       newShapes.push(shape);
+    }
+
+    if (newBursts.length > 0) {
+      setBursts((prev) => {
+        const pruned = prev.slice(-12);
+        return [...pruned, ...newBursts];
+      });
     }
 
     shapesRef.current = newShapes;
@@ -139,6 +247,7 @@ function GameScene({
       setMissedCount(newMissed);
       if (newMissed >= 8) {
         setIsPlaying(false);
+        playGameOverSound();
         onGameOver();
       }
     }
@@ -150,16 +259,16 @@ function GameScene({
       <directionalLight position={[5, 10, 5]} intensity={1} />
       <pointLight position={[0, 5, 0]} intensity={0.8} color={colors.accent} />
 
-      {/* Platform */}
-      <mesh position={[paddleRef.current, 0, 0]} rotation={[0, 0, 0]}>
-        <boxGeometry args={[3, 0.2, 3]} />
-        <meshStandardMaterial color={colors.primary} metalness={0.6} roughness={0.3} />
-      </mesh>
+      <BloomEffect />
 
-      {/* Floor grid */}
-      <gridHelper args={[12, 12, colors.secondary + "40", colors.secondary + "20"]} position={[0, -0.1, 0]} />
+      <PlatformWithTrail
+        paddleX={paddleRef}
+        color={colors.primary}
+        accentColor={colors.accent}
+      />
 
-      {/* Shapes */}
+      <gridHelper args={[12, 12, colors.secondary, colors.secondary]} position={[0, -0.1, 0]} />
+
       {shapes.map((shape) => {
         if (shape.caught) return null;
         const key = shape.id;
@@ -168,41 +277,80 @@ function GameScene({
             {shape.shapeType === "box" && (
               <mesh rotation={[Math.random(), Math.random(), 0]}>
                 <boxGeometry args={[0.5, 0.5, 0.5]} />
-                <meshStandardMaterial color={shape.color} metalness={0.4} roughness={0.4} />
+                <meshStandardMaterial
+                  color={shape.color}
+                  metalness={0.4}
+                  roughness={0.4}
+                  emissive={shape.color}
+                  emissiveIntensity={shape.isTarget ? 0.5 : 0.1}
+                />
               </mesh>
             )}
             {shape.shapeType === "sphere" && (
               <mesh>
                 <sphereGeometry args={[0.3, 16, 16]} />
-                <meshStandardMaterial color={shape.color} metalness={0.4} roughness={0.4} />
+                <meshStandardMaterial
+                  color={shape.color}
+                  metalness={0.4}
+                  roughness={0.4}
+                  emissive={shape.color}
+                  emissiveIntensity={shape.isTarget ? 0.5 : 0.1}
+                />
               </mesh>
             )}
             {shape.shapeType === "cone" && (
               <mesh rotation={[0, 0, Math.PI]}>
                 <coneGeometry args={[0.3, 0.6, 8]} />
-                <meshStandardMaterial color={shape.color} metalness={0.4} roughness={0.4} />
+                <meshStandardMaterial
+                  color={shape.color}
+                  metalness={0.4}
+                  roughness={0.4}
+                  emissive={shape.color}
+                  emissiveIntensity={shape.isTarget ? 0.5 : 0.1}
+                />
               </mesh>
             )}
             {shape.shapeType === "torus" && (
               <mesh rotation={[Math.PI / 4, 0, 0]}>
                 <torusGeometry args={[0.25, 0.1, 8, 16]} />
-                <meshStandardMaterial color={shape.color} metalness={0.4} roughness={0.4} />
+                <meshStandardMaterial
+                  color={shape.color}
+                  metalness={0.4}
+                  roughness={0.4}
+                  emissive={shape.color}
+                  emissiveIntensity={shape.isTarget ? 0.5 : 0.1}
+                />
               </mesh>
             )}
           </group>
         );
       })}
 
-      {/* Camera */}
+      {bursts.map((b) => (
+        <CatchBurst key={b.id} position={b.position} color={b.color} />
+      ))}
+
       <PaddleFollower paddleX={paddleRef} />
     </>
   );
 }
 
+function BloomEffect() {
+  const { size } = useThree();
+  return (
+    <Effects disableGamma>
+      <unrealBloomPass
+        args={[new THREE.Vector2(size.width, size.height), 1.1, 0.6, 0.55]}
+      />
+    </Effects>
+  );
+}
+
 function PaddleFollower({ paddleX }: { paddleX: React.MutableRefObject<number> }) {
   const { camera } = useThree();
-  useFrame(() => {
-    camera.position.lerp(new THREE.Vector3(paddleX.current * 0.5, 6, 10), 0.05);
+  useFrame((_, delta) => {
+    const alpha = 1 - Math.pow(0.001, delta);
+    camera.position.lerp(new THREE.Vector3(paddleX.current * 0.5, 6, 10), alpha);
     camera.lookAt(paddleX.current * 0.3, 2, 0);
   });
   return null;
@@ -260,7 +408,10 @@ export default function Catcher3D({ game, levelIndex, onLevelComplete, onGameOve
         style={{ borderColor: game.colors.primary, background: game.colors.background }}
       >
         {isPlaying && (
-          <Canvas camera={{ position: [0, 6, 10], fov: 60 }}>
+          <Canvas
+            camera={{ position: [0, 6, 10], fov: 60 }}
+            gl={{ antialias: true, alpha: false, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.2 }}
+          >
             <GameScene
               game={game}
               levelIndex={levelIndex}

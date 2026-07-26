@@ -13,13 +13,13 @@
 
 "use client";
 
-import { useState, useCallback, useEffect, Suspense } from "react";
+import { useState, useCallback, useEffect, useRef, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Gamepad2, Sparkles, Trophy, ArrowLeft, ArrowRight,
   ChevronRight, BookOpen, Play, BarChart3, Star,
   Lock, Unlock, RotateCcw, Home, Zap, Brain,
-  Monitor, Box, Rocket, Target, Swords
+  Monitor, Box, Rocket, Target, Swords, Share2, Copy, Check, LogIn, Medal
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -36,10 +36,16 @@ import Catcher2DGame from "@/components/games/Catcher2DGame";
 import Catcher3DGame from "@/components/games/Catcher3DGame";
 import Navigator3DGame from "@/components/games/Navigator3DGame";
 
+import { WithErrorBoundary } from "@/components/gamifygate/ErrorBoundary";
+
 // Engine & Store
-import { generateGame, calculateDifficulty } from "@/lib/game-engine/generator";
+import {
+  generateGame, calculateDifficulty,
+  encodeShareCode, decodeShareCode, generateGameFromSeed,
+} from "@/lib/game-engine/generator";
 import { useGamifyGateStore } from "@/lib/store";
 import type { GameConfig, GameScore, Badge as BadgeType, AppView } from "@/lib/game-engine/types";
+import { playBadgeSound, unlockAudio } from "@/lib/audio-engine";
 
 // ============================================================
 // Badge SVG Components
@@ -95,6 +101,15 @@ function GameLoading() {
 // ============================================================
 // Main Application Component
 // ============================================================
+interface LeaderboardEntry {
+  id: string;
+  playerName: string;
+  gameName: string;
+  gameType: string;
+  score: number;
+  completedAt: string;
+}
+
 export default function GamifyGateApp() {
   const store = useGamifyGateStore();
   const [isGenerating, setIsGenerating] = useState(false);
@@ -102,13 +117,51 @@ export default function GamifyGateApp() {
   const [currentLevelScore, setCurrentLevelScore] = useState<GameScore | null>(null);
   const [gameCompleted, setGameCompleted] = useState(false);
   const [earnedBadge, setEarnedBadge] = useState<BadgeType | null>(null);
+  // Share system
+  const [shareCode, setShareCode] = useState<string>("");
+  const [shareCopied, setShareCopied] = useState(false);
+  const [loadCodeInput, setLoadCodeInput] = useState("");
+  const [loadCodeError, setLoadCodeError] = useState("");
+  const urlHandledRef = useRef(false);
+  // Leaderboard
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+
+  // On mount: read ?seed=&type= URL params and auto-load the shared game
+  useEffect(() => {
+    if (urlHandledRef.current) return;
+    urlHandledRef.current = true;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const seedParam = params.get("seed");
+    const typeParam = params.get("type");
+    if (!seedParam || !typeParam) return;
+    const seed = parseInt(seedParam, 10);
+    if (isNaN(seed) || seed <= 0) return;
+    const gamesPlayed = store.games2DPlayed + store.games3DPlayed;
+    try {
+      const game = generateGameFromSeed(seed, typeParam, gamesPlayed);
+      store.setCurrentGame(game);
+      store.setCurrentLevel(0);
+      store.resetLevelScores();
+      setGameCompleted(false);
+      setEarnedBadge(null);
+      store.setView("playing");
+      // Clean the URL without reload
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch (err) {
+      console.error("[ShareLoad] Failed to load shared game:", err);
+    }
+  }, []);
 
   // Handle game generation
   const handleGenerate = useCallback(async (dimension: "2d" | "3d") => {
+    // Unlock audio on this user gesture (Safari/iOS requirement)
+    unlockAudio();
+
     setIsGenerating(true);
     setGeneratingMsg("AI is designing your game...");
 
-    // Simulate AI generation process with staged messages
     const messages = [
       "Analyzing game parameters...",
       "Generating unique level configurations...",
@@ -139,8 +192,58 @@ export default function GamifyGateApp() {
     }
 
     setIsGenerating(false);
+    setShareCode("");
     store.setView("playing");
   }, [store]);
+
+  // Load a shared game from a GG-TYPE-SEED code
+  const handleLoadSharedGame = useCallback(() => {
+    setLoadCodeError("");
+    const decoded = decodeShareCode(loadCodeInput);
+    if (!decoded) {
+      setLoadCodeError("Invalid code. Try something like GG-MAZE-1Z3K5");
+      return;
+    }
+    const gamesPlayed = store.games2DPlayed + store.games3DPlayed;
+    try {
+      const game = generateGameFromSeed(decoded.seed, decoded.gameType, gamesPlayed);
+      store.setCurrentGame(game);
+      store.setCurrentLevel(0);
+      store.resetLevelScores();
+      setGameCompleted(false);
+      setEarnedBadge(null);
+      setLoadCodeInput("");
+      store.setView("playing");
+    } catch (err) {
+      console.error("[ShareLoad]", err);
+      setLoadCodeError("Could not load this game. The code may be malformed.");
+    }
+  }, [loadCodeInput, store]);
+
+  // Copy share code to clipboard
+  const handleCopyShareCode = useCallback(async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2000);
+    } catch {
+      // Fallback for environments without clipboard API
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2000);
+    }
+  }, []);
+
+  const fetchLeaderboard = useCallback(async () => {
+    setLeaderboardLoading(true);
+    try {
+      const res = await fetch("/api/leaderboard");
+      if (res.ok) setLeaderboard(await res.json());
+    } catch (err) {
+      console.error("[Leaderboard fetch]", err);
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, []);
 
   // Handle level completion
   const handleLevelComplete = useCallback((score: GameScore) => {
@@ -148,7 +251,7 @@ export default function GamifyGateApp() {
     store.addLevelScore(score);
 
     // Auto-advance to next level after a brief pause
-    setTimeout(() => {
+    setTimeout(async () => {
       const nextLevel = store.currentLevel + 1;
       if (nextLevel < 4) {
         store.setCurrentLevel(nextLevel);
@@ -157,9 +260,12 @@ export default function GamifyGateApp() {
         // Game completed all 4 levels!
         setGameCompleted(true);
 
-        // Create badge
         const game = store.currentGame;
         if (game) {
+          setShareCode(encodeShareCode(game.seed, game.type));
+
+          const totalScore = store.levelScores.reduce((sum, s) => sum + s.score, 0) + score.score;
+
           const badge: BadgeType = {
             id: `badge_${game.id}_${Date.now()}`,
             playerName: store.playerName || "Player",
@@ -174,17 +280,33 @@ export default function GamifyGateApp() {
           };
           store.addBadge(badge);
           setEarnedBadge(badge);
+          playBadgeSound();
 
-          // Add to history
           store.addGameToHistory({
             gameId: game.id,
             gameName: game.name,
             gameType: game.type,
             dimension: game.dimension,
-            score: store.levelScores.reduce((sum, s) => sum + s.score, 0),
+            score: totalScore,
             completed: true,
             completedAt: new Date().toISOString(),
           });
+
+          // Auto-submit to leaderboard (fire-and-forget — failures are silent)
+          try {
+            await fetch("/api/leaderboard", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                playerName: store.playerName || "Player",
+                gameName: game.name,
+                gameType: game.type,
+                score: totalScore,
+              }),
+            });
+          } catch (err) {
+            console.warn("[Leaderboard submit] failed:", err);
+          }
 
           // Increment games played
           if (game.dimension === "2d") {
@@ -222,7 +344,6 @@ export default function GamifyGateApp() {
     const gameKey = `${game.id}_level_${levelIndex}`;
 
     const props = {
-      key: gameKey,
       game,
       levelIndex,
       onLevelComplete: handleLevelComplete,
@@ -231,24 +352,44 @@ export default function GamifyGateApp() {
 
     switch (game.type) {
       case "maze":
-        return <MazeGame {...props} />;
+        return (
+          <WithErrorBoundary key={gameKey} gameName="Maze">
+            <MazeGame {...props} />
+          </WithErrorBoundary>
+        );
       case "memory":
-        return <MemoryGame {...props} />;
+        return (
+          <WithErrorBoundary key={gameKey} gameName="Memory Match">
+            <MemoryGame {...props} />
+          </WithErrorBoundary>
+        );
       case "snake":
-        return <SnakeGame {...props} />;
+        return (
+          <WithErrorBoundary key={gameKey} gameName="Snake">
+            <SnakeGame {...props} />
+          </WithErrorBoundary>
+        );
       case "catcher_2d":
-        return <Catcher2DGame {...props} />;
+        return (
+          <WithErrorBoundary key={gameKey} gameName="Color Catcher">
+            <Catcher2DGame {...props} />
+          </WithErrorBoundary>
+        );
       case "catcher_3d":
         return (
-          <Suspense fallback={<GameLoading />}>
-            <Catcher3DGame {...props} />
-          </Suspense>
+          <WithErrorBoundary key={gameKey} gameName="3D Shape Catcher">
+            <Suspense fallback={<GameLoading />}>
+              <Catcher3DGame {...props} />
+            </Suspense>
+          </WithErrorBoundary>
         );
       case "navigator_3d":
         return (
-          <Suspense fallback={<GameLoading />}>
-            <Navigator3DGame {...props} />
-          </Suspense>
+          <WithErrorBoundary key={gameKey} gameName="Space Navigator">
+            <Suspense fallback={<GameLoading />}>
+              <Navigator3DGame {...props} />
+            </Suspense>
+          </WithErrorBoundary>
         );
       default:
         return <div className="text-center p-8">Unknown game type</div>;
@@ -276,12 +417,12 @@ export default function GamifyGateApp() {
           transition={{ duration: 0.6 }}
           className="relative z-10 max-w-3xl mx-auto"
         >
-          <div className="flex items-center justify-center gap-3 mb-6">
-            <Gamepad2 className="w-12 h-12 text-purple-500" />
-            <h1 className="text-5xl md:text-6xl font-black tracking-tight bg-gradient-to-r from-purple-500 via-pink-500 to-cyan-500 bg-clip-text text-transparent">
+          <div className="flex items-center justify-center gap-2 mb-6">
+            <Gamepad2 className="w-8 h-8 sm:w-12 sm:h-12 text-purple-500 flex-shrink-0" />
+            <h1 className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight bg-gradient-to-r from-purple-500 via-pink-500 to-cyan-500 bg-clip-text text-transparent">
               GamifyGate
             </h1>
-            <Sparkles className="w-12 h-12 text-cyan-500" />
+            <Sparkles className="w-8 h-8 sm:w-12 sm:h-12 text-cyan-500 flex-shrink-0" />
           </div>
 
           <p className="text-xl md:text-2xl text-muted-foreground mb-2">
@@ -296,6 +437,7 @@ export default function GamifyGateApp() {
               size="lg"
               className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white text-lg px-8 py-6 rounded-xl shadow-lg shadow-purple-500/25"
               onClick={() => {
+                unlockAudio();
                 if (!store.playerName) {
                   const name = prompt("Enter your player name:");
                   if (name) store.setPlayerName(name);
@@ -502,6 +644,35 @@ export default function GamifyGateApp() {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {/* Load Shared Game */}
+          <div className="mt-10 border-t pt-8">
+            <p className="text-center text-sm text-muted-foreground mb-3 flex items-center justify-center gap-2">
+              <Share2 className="w-4 h-4" />
+              Have a share code? Play the same game as a friend.
+            </p>
+            <div className="flex gap-2 max-w-md mx-auto">
+              <input
+                type="text"
+                value={loadCodeInput}
+                onChange={(e) => { setLoadCodeInput(e.target.value); setLoadCodeError(""); }}
+                onKeyDown={(e) => e.key === "Enter" && handleLoadSharedGame()}
+                placeholder="GG-MAZE-1Z3K5"
+                className="flex-1 px-4 py-2 rounded-lg border bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+              />
+              <Button
+                onClick={handleLoadSharedGame}
+                disabled={!loadCodeInput.trim()}
+                className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white gap-2"
+              >
+                <LogIn className="w-4 h-4" />
+                Load
+              </Button>
+            </div>
+            {loadCodeError && (
+              <p className="text-center text-xs text-destructive mt-2">{loadCodeError}</p>
+            )}
+          </div>
         </motion.div>
       </main>
     </div>
@@ -519,10 +690,10 @@ export default function GamifyGateApp() {
       <div className="min-h-screen flex flex-col" style={{ background: game.colors.background }}>
         {/* Game Header */}
         <header
-          className="p-3 flex items-center justify-between border-b"
+          className="px-2 py-2 flex items-center justify-between border-b gap-2 flex-wrap"
           style={{ borderColor: `${game.colors.primary}40` }}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1 min-w-0">
             <Button
               variant="ghost"
               size="sm"
@@ -531,42 +702,39 @@ export default function GamifyGateApp() {
                 setGameCompleted(false);
                 setEarnedBadge(null);
               }}
-              className="hover:bg-white/10"
+              className="hover:bg-white/10 px-2 flex-shrink-0"
             >
-              <ArrowLeft className="w-4 h-4 mr-1" />
-              <span style={{ color: game.colors.foreground }}>Back</span>
+              <ArrowLeft className="w-4 h-4" />
+              <span className="sr-only sm:not-sr-only sm:ml-1" style={{ color: game.colors.foreground }}>Back</span>
             </Button>
-            <div className="flex items-center gap-2">
-              <Gamepad2 className="w-4 h-4" style={{ color: game.colors.primary }} />
-              <span className="font-bold text-sm" style={{ color: game.colors.foreground }}>{game.name}</span>
-              <UIBadge variant="outline" className="text-xs" style={{ borderColor: game.colors.secondary, color: game.colors.secondary }}>
+            <div className="flex items-center gap-1 min-w-0">
+              <Gamepad2 className="w-4 h-4 flex-shrink-0" style={{ color: game.colors.primary }} />
+              <span className="font-bold text-sm truncate" style={{ color: game.colors.foreground }}>{game.name}</span>
+              <UIBadge variant="outline" className="text-xs flex-shrink-0" style={{ borderColor: game.colors.secondary, color: game.colors.secondary }}>
                 {game.dimension.toUpperCase()}
               </UIBadge>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Level indicators */}
-            <div className="flex items-center gap-1">
-              {game.levels.map((l, i) => (
-                <div
-                  key={i}
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
-                    i < store.currentLevel
-                      ? "text-white"
-                      : i === store.currentLevel
-                      ? "text-white ring-2 ring-offset-1"
-                      : "opacity-50"
-                  }`}
-                  style={{
-                    background: i <= store.currentLevel ? game.colors.primary : game.colors.foreground + "20",
-                    ringColor: i === store.currentLevel ? game.colors.accent : undefined,
-                  }}
-                >
-                  {i < store.currentLevel ? "✓" : i + 1}
-                </div>
-              ))}
-            </div>
+          {/* Level indicators */}
+          <div className="flex items-center gap-1 flex-shrink-0">
+            {game.levels.map((_l, i) => (
+              <div
+                key={i}
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
+                  i < store.currentLevel
+                    ? "text-white"
+                    : i === store.currentLevel
+                    ? "text-white ring-2 ring-offset-1"
+                    : "opacity-50"
+                }`}
+                style={{
+                  background: i <= store.currentLevel ? game.colors.primary : game.colors.foreground + "20",
+                }}
+              >
+                {i < store.currentLevel ? "✓" : i + 1}
+              </div>
+            ))}
           </div>
         </header>
 
@@ -634,7 +802,29 @@ export default function GamifyGateApp() {
                   Badge earned: <strong style={{ color: game.colors.accent }}>{earnedBadge.label}</strong>
                 </p>
 
-                <div className="flex gap-3 justify-center">
+                {/* Share code */}
+                {shareCode && (
+                  <div
+                    className="mb-5 rounded-lg px-4 py-3 flex items-center gap-3"
+                    style={{ background: game.colors.primary + "18", border: `1px solid ${game.colors.primary}40` }}
+                  >
+                    <Share2 className="w-4 h-4 flex-shrink-0" style={{ color: game.colors.primary }} />
+                    <span className="font-mono text-sm font-bold tracking-wider flex-1 text-left" style={{ color: game.colors.foreground }}>
+                      {shareCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyShareCode(shareCode)}
+                      className="flex items-center gap-1 text-xs px-2 py-1 rounded transition-opacity hover:opacity-80"
+                      style={{ background: game.colors.primary, color: "#fff" }}
+                    >
+                      {shareCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {shareCopied ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex gap-3 justify-center flex-wrap">
                   <Button
                     onClick={() => {
                       store.setView("generator");
@@ -665,7 +855,7 @@ export default function GamifyGateApp() {
         </AnimatePresence>
 
         {/* Game Area */}
-        <main className="flex-1 flex flex-col items-center justify-center p-4 gap-4">
+        <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4 gap-4 overflow-x-hidden w-full">
           <div className="text-center mb-2">
             <h3 className="text-lg font-bold" style={{ color: game.colors.foreground }}>
               Level {store.currentLevel + 1}: {level?.label}
@@ -732,13 +922,16 @@ export default function GamifyGateApp() {
           ))}
         </div>
 
-        <Tabs defaultValue="badges" className="w-full">
-          <TabsList className="grid w-full grid-cols-2">
+        <Tabs defaultValue="badges" className="w-full" onValueChange={(v) => { if (v === "leaderboard") fetchLeaderboard(); }}>
+          <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="badges" className="gap-2">
               <Trophy className="w-4 h-4" /> Badges ({store.badges.length})
             </TabsTrigger>
             <TabsTrigger value="history" className="gap-2">
               <BarChart3 className="w-4 h-4" /> History ({store.gameHistory.length})
+            </TabsTrigger>
+            <TabsTrigger value="leaderboard" className="gap-2">
+              <Medal className="w-4 h-4" /> Leaderboard
             </TabsTrigger>
           </TabsList>
 
@@ -797,8 +990,8 @@ export default function GamifyGateApp() {
               </Card>
             ) : (
               <div className="space-y-3">
-                {store.gameHistory.map((entry) => (
-                  <Card key={entry.gameId}>
+                {store.gameHistory.map((entry, i) => (
+                  <Card key={`${entry.gameId}-${i}`}>
                     <CardContent className="p-4 flex items-center justify-between">
                       <div className="flex items-center gap-3">
                         <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
@@ -829,6 +1022,54 @@ export default function GamifyGateApp() {
               </div>
             )}
           </TabsContent>
+
+          <TabsContent value="leaderboard" className="mt-6">
+            {leaderboardLoading ? (
+              <div className="flex items-center justify-center py-12">
+                <div className="animate-spin rounded-full h-8 w-8 border-2 border-purple-500 border-t-transparent" />
+              </div>
+            ) : leaderboard.length === 0 ? (
+              <Card>
+                <CardContent className="p-8 text-center">
+                  <Medal className="w-12 h-12 mx-auto mb-4 text-muted-foreground/30" />
+                  <h3 className="text-lg font-bold mb-1">No Scores Yet</h3>
+                  <p className="text-sm text-muted-foreground mb-4">
+                    Complete games to appear on the leaderboard!
+                  </p>
+                  <Button onClick={() => store.setView("generator")}>
+                    <Play className="w-4 h-4 mr-1" /> Generate a Game
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-2">
+                {leaderboard.map((entry, i) => (
+                  <Card key={entry.id}>
+                    <CardContent className="p-4 flex items-center gap-4">
+                      <div className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm flex-shrink-0 ${
+                        i === 0 ? "bg-amber-500/20 text-amber-500" :
+                        i === 1 ? "bg-slate-400/20 text-slate-400" :
+                        i === 2 ? "bg-orange-700/20 text-orange-700" :
+                        "bg-muted text-muted-foreground"
+                      }`}>
+                        {i + 1}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold text-sm truncate">{entry.playerName}</p>
+                        <p className="text-xs text-muted-foreground truncate">{entry.gameName} · {entry.gameType}</p>
+                      </div>
+                      <div className="text-right flex-shrink-0">
+                        <p className="font-bold text-purple-500">{entry.score}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {new Date(entry.completedAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </TabsContent>
         </Tabs>
       </main>
     </div>
@@ -838,7 +1079,7 @@ export default function GamifyGateApp() {
   // Main View Switcher
   // ============================================================
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground overflow-x-hidden">
       <AnimatePresence mode="wait">
         {store.currentView === "landing" && (
           <motion.div key="landing" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>

@@ -7,6 +7,7 @@
 
 import { useRef, useEffect, useState, useCallback } from "react";
 import { GameConfig, GameScore } from "@/lib/game-engine/types";
+import { playPointsSound, playLevelCompleteSound, playGameOverSound } from "@/lib/audio-engine";
 
 interface Catcher2DProps {
   game: GameConfig;
@@ -27,6 +28,9 @@ interface FallingItem {
 
 const ITEM_COLORS = ["#FF6B6B", "#4ECDC4", "#FFE66D", "#6C5CE7", "#00B894", "#F39C12"];
 
+const CANVAS_W = 480;
+const CANVAS_H = 500;
+
 export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOver }: Catcher2DProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [score, setScore] = useState(0);
@@ -41,10 +45,7 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
     lives: 3,
     isPlaying: true,
     targetColor: "#FF6B6B",
-    spawnTimer: 0,
     missedCount: 0,
-    canvasWidth: 480,
-    canvasHeight: 500,
     startTime: Date.now(),
   });
 
@@ -55,7 +56,7 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
   const initGame = useCallback(() => {
     let s = game.seed + levelIndex * 4000;
     const nextRand = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
-    const targetCol = ITEM_COLORS[Math.floor(nextRand() * 3)]; // Use first 3 colors as possible targets
+    const targetCol = ITEM_COLORS[Math.floor(nextRand() * 3)];
 
     const gs = gameStateRef.current;
     gs.paddleX = 200;
@@ -64,8 +65,8 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
     gs.lives = 3;
     gs.isPlaying = true;
     gs.targetColor = targetCol;
-    gs.spawnTimer = 0;
     gs.missedCount = 0;
+    gs.startTime = Date.now();
 
     setScore(0);
     setLives(3);
@@ -81,20 +82,45 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
 
     initGame();
 
-    const handleMouseMove = (e: MouseEvent) => {
+    // Map clientX (CSS pixels) to canvas logical X, accounting for canvas CSS scaling
+    const clientXToCanvasX = (clientX: number) => {
       const rect = canvas.getBoundingClientRect();
-      gameStateRef.current.paddleX = Math.max(30, Math.min(450, e.clientX - rect.left));
+      const scaleX = canvas.width / rect.width;
+      return (clientX - rect.left) * scaleX;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const x = clientXToCanvasX(e.clientX);
+      gameStateRef.current.paddleX = Math.max(30, Math.min(CANVAS_W - 30, x));
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (!touch) return;
+      const x = clientXToCanvasX(touch.clientX);
+      gameStateRef.current.paddleX = Math.max(30, Math.min(CANVAS_W - 30, x));
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (!touch) return;
+      const x = clientXToCanvasX(touch.clientX);
+      gameStateRef.current.paddleX = Math.max(30, Math.min(CANVAS_W - 30, x));
     };
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft" || e.key === "a") {
         gameStateRef.current.paddleX = Math.max(30, gameStateRef.current.paddleX - 25);
       } else if (e.key === "ArrowRight" || e.key === "d") {
-        gameStateRef.current.paddleX = Math.min(450, gameStateRef.current.paddleX + 25);
+        gameStateRef.current.paddleX = Math.min(CANVAS_W - 30, gameStateRef.current.paddleX + 25);
       }
     };
 
     canvas.addEventListener("mousemove", handleMouseMove);
+    canvas.addEventListener("touchmove", handleTouchMove, { passive: false });
+    canvas.addEventListener("touchstart", handleTouchStart, { passive: false });
     window.addEventListener("keydown", handleKey);
 
     let animFrame: number;
@@ -104,10 +130,9 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
       const gs = gameStateRef.current;
       if (!gs.isPlaying) return;
 
-      const w = gs.canvasWidth;
-      const h = gs.canvasHeight;
+      const w = CANVAS_W;
+      const h = CANVAS_H;
 
-      // Spawn items
       spawnCounter++;
       const spawnRate = Math.max(15, 40 - (baseSpeed * 3));
       if (spawnCounter >= spawnRate) {
@@ -129,12 +154,10 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
         });
       }
 
-      // Update items
       for (let i = gs.items.length - 1; i >= 0; i--) {
         const item = gs.items[i];
         item.y += item.speed;
 
-        // Check catch
         if (item.y + item.radius >= h - 30 && item.y <= h - 15) {
           if (Math.abs(item.x - gs.paddleX) < 40) {
             if (item.isHazard) {
@@ -143,28 +166,31 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
               if (gs.lives <= 0) {
                 gs.isPlaying = false;
                 setIsPlaying(false);
+                playGameOverSound();
                 onGameOver();
                 return;
               }
             } else if (item.isTarget) {
               gs.score += 3;
               setScore(gs.score);
+              playPointsSound();
             } else {
               gs.score += 1;
               setScore(gs.score);
+              playPointsSound();
             }
             gs.items.splice(i, 1);
             continue;
           }
         }
 
-        // Missed
         if (item.y > h + 20) {
           if (!item.isHazard) {
             gs.missedCount++;
             if (gs.missedCount >= 10) {
               gs.isPlaying = false;
               setIsPlaying(false);
+              playGameOverSound();
               onGameOver();
               return;
             }
@@ -173,10 +199,10 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
         }
       }
 
-      // Check win
       if (gs.score >= targetScore) {
         gs.isPlaying = false;
         setIsPlaying(false);
+        playLevelCompleteSound();
         onLevelComplete({
           score: gs.score,
           level: levelIndex + 1,
@@ -190,7 +216,6 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
       ctx.fillStyle = game.colors.background;
       ctx.fillRect(0, 0, w, h);
 
-      // Items
       gs.items.forEach((item) => {
         ctx.fillStyle = item.color;
         ctx.beginPath();
@@ -209,7 +234,6 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
         }
       });
 
-      // Paddle
       const paddleWidth = 80;
       const gradient = ctx.createLinearGradient(
         gs.paddleX - paddleWidth / 2, h - 25,
@@ -222,7 +246,6 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
       ctx.roundRect(gs.paddleX - paddleWidth / 2, h - 25, paddleWidth, 15, 8);
       ctx.fill();
 
-      // Target color indicator
       ctx.fillStyle = gs.targetColor;
       ctx.beginPath();
       ctx.arc(w - 30, 30, 15, 0, Math.PI * 2);
@@ -239,13 +262,15 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
 
     return () => {
       canvas.removeEventListener("mousemove", handleMouseMove);
+      canvas.removeEventListener("touchmove", handleTouchMove);
+      canvas.removeEventListener("touchstart", handleTouchStart);
       window.removeEventListener("keydown", handleKey);
       cancelAnimationFrame(animFrame);
     };
   }, [initGame, game.colors, baseSpeed, targetScore, levelIndex, onLevelComplete, onGameOver]);
 
   return (
-    <div className="flex flex-col items-center gap-4">
+    <div className="flex flex-col items-center gap-4 w-full">
       <div className="flex justify-between w-full max-w-[480px]">
         <div className="text-lg font-bold" style={{ color: game.colors.accent }}>
           ⭐ Score: {score} / {targetScore}
@@ -261,15 +286,19 @@ export default function Catcher2D({ game, levelIndex, onLevelComplete, onGameOve
           ❤️ {lives}
         </div>
       </div>
-      <canvas
-        ref={canvasRef}
-        width={480}
-        height={500}
-        className="rounded-xl border-2"
-        style={{ borderColor: game.colors.primary, background: game.colors.background }}
-      />
-      <p className="text-sm text-muted-foreground">
-        Move mouse or Arrow keys • Catch <span className="inline-block w-3 h-3 rounded-full align-middle" style={{ background: targetColor }} /> items
+
+      <div className="w-full" style={{ maxWidth: CANVAS_W }}>
+        <canvas
+          ref={canvasRef}
+          width={CANVAS_W}
+          height={CANVAS_H}
+          className="rounded-xl border-2 w-full h-auto block touch-none"
+          style={{ borderColor: game.colors.primary, background: game.colors.background }}
+        />
+      </div>
+
+      <p className="text-sm text-muted-foreground text-center">
+        Drag finger / mouse • Arrow keys • Catch <span className="inline-block w-3 h-3 rounded-full align-middle" style={{ background: targetColor }} /> items
         • Avoid ⚠ hazards
       </p>
     </div>
