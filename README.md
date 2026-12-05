@@ -222,7 +222,7 @@ gamifygate/
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/YOUR_USERNAME/GamifyGate.git
+git clone https://github.com/b3panda3/GamifyGate.git
 cd GamifyGate
 
 # 2. Install dependencies
